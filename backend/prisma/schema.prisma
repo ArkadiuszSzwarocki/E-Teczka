@@ -227,3 +227,74 @@ model PlanTagOwner {
 model PlanMeta {
   key String @id
 }
+
+// Share Service License and Quota Management
+model ShareLicense {
+  id                Int      @id @default(autoincrement())
+  ownerKey          String   @unique
+  plan              String   @default("free")
+  status            String   @default("active")
+  expiresAt         DateTime?
+  maxShares         Int      @default(10)
+  maxFileSizeMb     Int      @default(50)
+  maxStorageGb      Int      @default(1)
+  currentStorageGb  Float    @default(0)
+  rateLimit         Int      @default(60)
+  rateLimitWindow   Int      @default(3600)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  shares            ShareRecord[]
+  auditLogs         ShareAuditLog[]
+  
+  @@index([status])
+  @@index([expiresAt])
+}
+
+// Individual share record
+model ShareRecord {
+  id                String   @id
+  licenseId         Int
+  license           ShareLicense @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  storageRef        String
+  fileSizeBytes     Int
+  mimeType          String?
+  keyVersion        Int      @default(1)
+  hasPin            Boolean  @default(false)
+  singleUse         Boolean  @default(false)
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  downloadCount     Int      @default(0)
+  createdAt         DateTime @default(now())
+  
+  @@index([licenseId])
+  @@index([licenseId, expiresAt])
+  @@index([revokedAt])
+}
+
+// Encryption key versioning
+model EncryptionKey {
+  version           Int      @id
+  encryptedKeyMaterial String
+  algorithm         String
+  createdAt         DateTime @default(now())
+  deprecatedAt      DateTime?
+  
+  @@index([deprecatedAt])
+}
+
+// Share service audit log for GDPR and compliance
+model ShareAuditLog {
+  id                Int      @id @default(autoincrement())
+  licenseId         Int
+  license           ShareLicense @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  shareId           String?
+  eventType         String
+  details           String?
+  ipAddress         String?
+  userAgent         String?
+  createdAt         DateTime @default(now())
+  
+  @@index([licenseId])
+  @@index([createdAt])
+  @@index([eventType])
+}
