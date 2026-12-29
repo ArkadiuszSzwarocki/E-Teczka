@@ -160,6 +160,75 @@ function createHttpApp(accounts, { ledger, catalog, playBilling, entitlements, f
     res.set({ 'Content-Security-Policy': "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Content-Type-Options': 'nosniff' });
     res.type('html').send('<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Usuwanie konta — MojaTeczka</title><link rel="stylesheet" href="/account.css"><main><h1>Usuwanie konta MojaTeczka</h1><p>Możesz trwale usunąć swoje konto MojejTeczki wraz ze wszystkimi danymi konta (adres e-mail, sesje, lista zaufanych urządzeń, liczniki planu) na dwa sposoby:</p><ol><li><strong>Samodzielnie online:</strong> zaloguj się na stronie <a href="/account">Zarządzanie kontem MojaTeczka</a> (lub w aplikacji mobilnej w zakładce Konto) i użyj opcji trwałego usunięcia konta.</li><li><strong>Gdy aplikacja jest już odinstalowana:</strong> wyślij prośbę o usunięcie konta z adresu przypisanego do konta na <a href="mailto:pomoc@arecki.pl?subject=Usuni%C4%99cie%20konta%20MojaTeczka">pomoc@arecki.pl</a> — zgłoszenia realizujemy w ciągu 7 dni.</li></ol><p>Dokumenty przechowywane lokalnie na Twoim komputerze lub telefonie pozostają pod Twoją wyłączną kontrolą i możesz je usunąć bezpośrednio z urządzenia.</p></main></html>');
   });
+  
+  // Device management endpoints (session invalidation)
+  if (accounts.registerDevice) {
+    app.post('/device/register', async (req, res) => {
+      try {
+        const user = await accounts.getSession(bearer(req));
+        if (!user) return res.status(401).json({ error: 'Sesja wygasła.' });
+        const device = await accounts.registerDevice(
+          user.internal_id,
+          req.body?.device_id,
+          req.body?.device_name,
+          req.body?.device_model,
+          req.body?.device_os
+        );
+        return res.status(201).json(device);
+      } catch (error) {
+        const msg = error?.message || '';
+        if (msg === 'INVALID_DEVICE_ID') return res.status(400).json({ error: 'Nieprawidłowy identyfikator urządzenia.' });
+        if (msg === 'INVALID_DEVICE_NAME') return res.status(400).json({ error: 'Nazwa urządzenia jest zbyt długa.' });
+        return res.status(500).json({ error: 'Nie udało się zarejestrować urządzenia.' });
+      }
+    });
+
+    app.get('/device/list', async (req, res) => {
+      try {
+        const user = await accounts.getSession(bearer(req));
+        if (!user) return res.status(401).json({ error: 'Sesja wygasła.' });
+        const devices = await accounts.listDevices(user.internal_id);
+        return res.json({ devices });
+      } catch {
+        return res.status(500).json({ error: 'Nie udało się pobrać listy urządzeń.' });
+      }
+    });
+
+    app.delete('/device/:device_id', async (req, res) => {
+      try {
+        const user = await accounts.getSession(bearer(req));
+        if (!user) return res.status(401).json({ error: 'Sesja wygasła.' });
+        await accounts.revokeDevice(user.internal_id, req.params.device_id);
+        return res.status(204).end();
+      } catch (error) {
+        const msg = error?.message || '';
+        if (msg === 'DEVICE_NOT_FOUND') return res.status(404).json({ error: 'Urządzenie nie znalezione.' });
+        return res.status(500).json({ error: 'Nie udało się cofnąć urządzenia.' });
+      }
+    });
+
+    app.post('/device/logout-all', async (req, res) => {
+      try {
+        const user = await accounts.getSession(bearer(req));
+        if (!user) return res.status(401).json({ error: 'Sesja wygasła.' });
+        const count = await accounts.revokeAllDevices(user.internal_id);
+        return res.json({ success: true, invalidated_count: count });
+      } catch {
+        return res.status(500).json({ error: 'Nie udało się wylogować ze wszystkich urządzeń.' });
+      }
+    });
+
+    app.get('/device/token-version', async (req, res) => {
+      try {
+        const user = await accounts.getSession(bearer(req));
+        if (!user) return res.status(401).json({ error: 'Sesja wygasła.' });
+        return res.json({ token_version: user.token_version });
+      } catch {
+        return res.status(500).json({ error: 'Nie udało się pobrać wersji tokena.' });
+      }
+    });
+  }
+
   return app;
 }
 module.exports = { createHttpApp };

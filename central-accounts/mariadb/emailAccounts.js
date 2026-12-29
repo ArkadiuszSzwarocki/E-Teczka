@@ -67,9 +67,13 @@ function createMariaEmailAccounts({ pool, sendVerification, sendPasswordReset, n
       await transaction(pool, async db => {
         const row = await first(db, 'SELECT account_id FROM password_resets WHERE token_hash = ? AND expires_at > ? FOR UPDATE', [hash(code), now()]);
         if (!row) throw new Error('INVALID_TOKEN');
-        await execute(db, 'UPDATE accounts SET password_hash = ? WHERE id = ? AND verified = 1', [hashed, row.account_id]);
+        // Update password and increment token_version to invalidate all sessions
+        await execute(db, 'UPDATE accounts SET password_hash = ?, token_version = token_version + 1 WHERE id = ? AND verified = 1', [hashed, row.account_id]);
         await execute(db, 'DELETE FROM password_resets WHERE account_id = ?', [row.account_id]);
+        // Delete all existing sessions (backward compatibility)
         await execute(db, 'DELETE FROM sessions WHERE account_id = ?', [row.account_id]);
+        // Mark all devices as inactive (session invalidation will be detected by version mismatch)
+        await execute(db, 'UPDATE registered_devices SET is_active = 0 WHERE account_id = ?', [row.account_id]);
       });
     },
     async login(input, password) {
@@ -85,7 +89,7 @@ function createMariaEmailAccounts({ pool, sendVerification, sendPasswordReset, n
     },
     async getSession(raw) {
       if (!validToken(raw)) return null;
-      return await first(pool, 'SELECT a.id AS internal_id, a.public_id AS id, a.email, a.name FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?', [hash(raw), now()]);
+      return await first(pool, 'SELECT a.id AS internal_id, a.public_id AS id, a.email, a.name, a.token_version FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?', [hash(raw), now()]);
     },
     async logout(raw) { if (validToken(raw)) await execute(pool, 'DELETE FROM sessions WHERE token_hash = ?', [hash(raw)]); },
     async deleteAccount(raw) {

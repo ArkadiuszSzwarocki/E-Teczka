@@ -36,7 +36,7 @@ async function issueSession(db, account, now, lifetimeMs = 30 * 86400000) {
   const raw = token();
   const expiresAt = now() + lifetimeMs;
   await execute(db, 'INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)', [hash(raw), account.id, expiresAt]);
-  return { token: raw, expiresAt, user: { id: account.public_id, email: account.email, name: account.name } };
+  return { token: raw, expiresAt, token_version: account.token_version, user: { id: account.public_id, email: account.email, name: account.name } };
 }
 
 module.exports = { hash, token, validToken, emailKey, emailValid, first, execute, transaction, issueSession };
