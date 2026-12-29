@@ -37,7 +37,7 @@ export async function refreshCentralPlan(origin:string):Promise<CentralPlan|null
 }
 export async function getCachedCentralPlan(origin:string):Promise<CentralPlan|null>{const session=await getCentralSession(origin);if(!session)return null;try{const raw=await SecureStore.getItemAsync(`${PLAN_KEY}_${session.user.id}`);const cached=raw?JSON.parse(raw):null;return cached?.origin===centralAccountOrigin(origin)&&cached.lease?.expiresAt>Date.now()&&cached.lease?.accountId===session.user.id?cached.lease:null;}catch{return null;}}
 export type CentralAccountUser = { id: string; email: string; name: string | null };
-type CentralSession = { origin: string; token: string; expiresAt: number; user: CentralAccountUser };
+type CentralSession = { origin: string; token: string; token_version?: number; expiresAt: number; user: CentralAccountUser };
 
 // This client is not wired into the UI yet. Local documents and local pairing
 // credentials are intentionally separate from the central account session.
@@ -65,6 +65,10 @@ async function saveSession(origin: string, session: Omit<CentralSession, 'origin
   try{await savePlan(origin,session.user.id,await post(origin,'/entitlements/register',{...device,kind:'mobile',name:'MojaTeczka Mobile'},session.token));}catch(error){throw error;}
   if(currentMobileAccount()!==session.user.id)DeviceEventEmitter.emit('mojateczka-account-switch-start');
   try{await selectMobileProfile(session.user.id,session.user.email);await SecureStore.setItemAsync(SESSION_KEY,JSON.stringify({...session,origin:centralAccountOrigin(origin)}));}catch(error){DeviceEventEmitter.emit('mojateczka-account-switch-failed',error instanceof Error?error.message:'Nie udało się zmienić konta.');throw error;}
+  
+  // Register device for session invalidation tracking
+  void registerCentralDevice(origin).catch(err => console.warn('[centralAccount] Device registration on login failed:', err));
+  
   DeviceEventEmitter.emit('mojateczka-central-session-changed');
   return session.user;
 }
@@ -173,3 +177,138 @@ export async function chooseAnotherMobileAccount(origin:string){
  if(session)void post(origin,'/logout',{},session.token).catch(()=>undefined);
 }
 
+// Device management and session invalidation
+const DEVICE_REGISTRATION_KEY = 'mojateczka_device_registration_v1';
+
+export async function getLocalDeviceId(): Promise<string> {
+  const stored = await SecureStore.getItemAsync(DEVICE_REGISTRATION_KEY);
+  if (stored) {
+    try {
+      const { deviceId } = JSON.parse(stored);
+      if (typeof deviceId === 'string' && /^[a-f0-9-]{36}$/.test(deviceId)) {
+        return deviceId;
+      }
+    } catch {}
+  }
+
+  const deviceId = Crypto.randomUUID();
+  await SecureStore.setItemAsync(DEVICE_REGISTRATION_KEY, JSON.stringify({ deviceId, registered_at: Date.now() }));
+  return deviceId;
+}
+
+export async function registerCentralDevice(origin: string): Promise<{ device_id: string; registered_at: number }> {
+  const session = await getCentralSession(origin);
+  if (!session) throw new Error('Zaloguj się na konto.');
+
+  const deviceId = await getLocalDeviceId();
+  const deviceInfo = {
+    device_id: deviceId,
+    device_name: 'MojaTeczka Mobile',
+    device_model: undefined,
+    device_os: undefined,
+  };
+
+  try {
+    return await post<{ device_id: string; registered_at: number }>(
+      origin,
+      '/device/register',
+      deviceInfo,
+      session.token
+    );
+  } catch (error) {
+    console.warn('[centralAccount] Device registration failed, continuing:', error);
+    return { device_id: deviceId, registered_at: Date.now() };
+  }
+}
+
+export async function validateCentralTokenVersion(origin: string): Promise<boolean> {
+  const session = await getCentralSession(origin);
+  if (!session) return false;
+
+  try {
+    const result = await post<{ token_version: number }>(
+      origin,
+      '/device/token-version',
+      {},
+      session.token
+    );
+
+    if (result.token_version !== session.token_version) {
+      console.warn('[centralAccount] Token version mismatch: local', session.token_version, 'vs server', result.token_version);
+      await logoutCentralAccount(origin);
+      DeviceEventEmitter.emit('mojateczka-session-invalidated');
+      return false;
+    }
+
+    return true;
+  } catch (error) {
+    console.warn('[centralAccount] Token version validation failed:', error);
+    return false;
+  }
+}
+
+export async function listCentralDevices(origin: string): Promise<Array<{ device_id: string; device_name: string; device_model?: string; device_os?: string; last_seen_at: number; registered_at: number; is_active: number }>> {
+  const session = await getCentralSession(origin);
+  if (!session) throw new Error('Zaloguj się na konto.');
+
+  try {
+    const result = await post<{ devices: Array<{ device_id: string; device_name: string; device_model?: string; device_os?: string; last_seen_at: number; registered_at: number; is_active: number }> }>(
+      origin,
+      '/device/list',
+      {},
+      session.token
+    );
+    return result.devices || [];
+  } catch (error) {
+    console.warn('[centralAccount] Failed to list devices:', error);
+    return [];
+  }
+}
+
+export async function revokeCentralDevice(origin: string, deviceId: string): Promise<void> {
+  const session = await getCentralSession(origin);
+  if (!session) throw new Error('Zaloguj się na konto.');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(
+      `${centralAccountOrigin(origin)}/device/${encodeURIComponent(deviceId)}`,
+      {
+        method: 'DELETE',
+        headers: { 'authorization': `Bearer ${session.token}` },
+        signal: controller.signal,
+        redirect: 'error'
+      }
+    );
+    if (!response.ok) {
+      const data = await response.json();
+      throw Object.assign(new Error(typeof data?.error === 'string' ? data.error : 'Nie udało się cofnąć urządzenia.'), { status: response.status });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function logoutAllCentralDevices(origin: string): Promise<{ success: boolean; invalidated_count: number }> {
+  const session = await getCentralSession(origin);
+  if (!session) throw new Error('Zaloguj się na konto.');
+
+  try {
+    const result = await post<{ success: boolean; invalidated_count: number }>(
+      origin,
+      '/device/logout-all',
+      {},
+      session.token
+    );
+
+    // Clear local session after logout all
+    await logoutCentralAccount(origin);
+    DeviceEventEmitter.emit('mojateczka-all-devices-logged-out');
+
+    return result;
+  } catch (error) {
+    console.error('[centralAccount] Logout all devices failed:', error);
+    throw error;
+  }
+}

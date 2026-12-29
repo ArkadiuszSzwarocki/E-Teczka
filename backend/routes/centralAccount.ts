@@ -335,5 +335,137 @@ export function createCentralAccountRouter(prisma: PrismaClient, verify = verify
       return res.status(400).json({ error: 'Nie udało się potwierdzić subskrypcji Google Play.' });
     }
   });
+
+  // Device management endpoints for session invalidation
+  router.post('/device/register', async (req, res) => {
+    const base = origin();
+    if (!base) return res.status(503).json({ error: 'Usługa kont nie jest skonfigurowana.' });
+    const token = bearer(req);
+    if (!token) return res.status(401).json({ error: 'Sesja wygasła.' });
+
+    try {
+      const { device_id, device_name, device_model, device_os } = req.body || {};
+      const response = await fetch(`${base}/device/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
+        body: JSON.stringify({ device_id, device_name, device_model, device_os }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        return res.status(response.status).json(error);
+      }
+
+      return res.status(201).json(await response.json());
+    } catch (error) {
+      console.error('[centralAccount] Device registration failed:', error);
+      return res.status(503).json({ error: 'Nie udało się zarejestrować urządzenia.' });
+    }
+  });
+
+  router.get('/device/list', async (req, res) => {
+    const base = origin();
+    if (!base) return res.status(503).json({ error: 'Usługa kont nie jest skonfigurowana.' });
+    const token = bearer(req);
+    if (!token) return res.status(401).json({ error: 'Sesja wygasła.' });
+
+    try {
+      const response = await fetch(`${base}/device/list`, {
+        headers: { 'authorization': `Bearer ${token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        return res.status(response.status).json(error);
+      }
+
+      return res.json(await response.json());
+    } catch (error) {
+      console.error('[centralAccount] Device list failed:', error);
+      return res.status(503).json({ error: 'Nie udało się pobrać listy urządzeń.' });
+    }
+  });
+
+  router.delete('/device/:device_id', async (req, res) => {
+    const base = origin();
+    if (!base) return res.status(503).json({ error: 'Usługa kont nie jest skonfigurowana.' });
+    const token = bearer(req);
+    if (!token) return res.status(401).json({ error: 'Sesja wygasła.' });
+
+    try {
+      const response = await fetch(`${base}/device/${encodeURIComponent(req.params.device_id)}`, {
+        method: 'DELETE',
+        headers: { 'authorization': `Bearer ${token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        return res.status(response.status).json(error);
+      }
+
+      return res.status(204).end();
+    } catch (error) {
+      console.error('[centralAccount] Device revocation failed:', error);
+      return res.status(503).json({ error: 'Nie udało się cofnąć urządzenia.' });
+    }
+  });
+
+  router.post('/device/logout-all', async (req, res) => {
+    const base = origin();
+    if (!base) return res.status(503).json({ error: 'Usługa kont nie jest skonfigurowana.' });
+    const token = bearer(req);
+    if (!token) return res.status(401).json({ error: 'Sesja wygasła.' });
+
+    try {
+      const response = await fetch(`${base}/device/logout-all`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
+        body: JSON.stringify({}),
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        return res.status(response.status).json(error);
+      }
+
+      return res.json(await response.json());
+    } catch (error) {
+      console.error('[centralAccount] Logout all devices failed:', error);
+      return res.status(503).json({ error: 'Nie udało się wylogować ze wszystkich urządzeń.' });
+    }
+  });
+
+  router.get('/device/token-version', async (req, res) => {
+    const base = origin();
+    if (!base) return res.status(503).json({ error: 'Usługa kont nie jest skonfigurowana.' });
+    const token = bearer(req);
+    if (!token) return res.status(401).json({ error: 'Sesja wygasła.' });
+
+    try {
+      const response = await fetch(`${base}/device/token-version`, {
+        headers: { 'authorization': `Bearer ${token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        return res.status(response.status).json(error);
+      }
+
+      return res.json(await response.json());
+    } catch (error) {
+      console.error('[centralAccount] Token version check failed:', error);
+      return res.status(503).json({ error: 'Nie udało się pobrać wersji tokena.' });
+    }
+  });
+
   return router;
-}
